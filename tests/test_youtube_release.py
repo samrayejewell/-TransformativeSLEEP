@@ -165,6 +165,7 @@ class ReleaseTests(unittest.TestCase):
                 self.visibility = "private"
                 self.complete = False
                 self.offset = 0
+                self.status_fields["selfDeclaredMadeForKids"] = value != "yes"
                 release.run(self.args)
                 self.assertEqual(self.insert_body["status"],
                                  {"privacyStatus": "private", "selfDeclaredMadeForKids": value == "yes"})

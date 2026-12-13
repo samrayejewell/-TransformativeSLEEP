@@ -1,0 +1,88 @@
+name: Verified YouTube release
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Dry-run validates only; stage uploads privately; release changes visibility"
+        type: choice
+        options: [dry-run, stage, release]
+        default: dry-run
+        required: true
+      release_id:
+        description: "Persistent unique release ID; reuse for retries"
+        required: true
+        type: string
+      video:
+        description: "Absolute path to approved local MP4 on the release runner"
+        required: true
+        type: string
+      video_sha256:
+        description: "Approved MP4 SHA-256"
+        required: true
+        type: string
+      thumbnail:
+        description: "Absolute path to approved local PNG or JPEG"
+        required: true
+        type: string
+      thumbnail_sha256:
+        description: "Approved thumbnail SHA-256"
+        required: true
+        type: string
+      channel:
+        description: "Approved YouTube channel ID"
+        required: true
+        type: string
+      title:
+        description: "Video title"
+        required: true
+        type: string
+      description:
+        description: "Video description"
+        type: string
+      visibility:
+        description: "Visibility only used by explicit release"
+        type: choice
+        options: [unlisted, public]
+        default: unlisted
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youtube-release-runner
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: [self-hosted, youtube-release]
+    environment: youtube-release
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate or execute release
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          STATE_DIR: ${{ vars.YOUTUBE_RELEASE_STATE_DIR }}
+          ACTION: ${{ inputs.action }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          VIDEO: ${{ inputs.video }}
+          VIDEO_SHA256: ${{ inputs.video_sha256 }}
+          THUMBNAIL: ${{ inputs.thumbnail }}
+          THUMBNAIL_SHA256: ${{ inputs.thumbnail_sha256 }}
+          CHANNEL: ${{ inputs.channel }}
+          TITLE: ${{ inputs.title }}
+          DESCRIPTION: ${{ inputs.description }}
+          VISIBILITY: ${{ inputs.visibility }}
+        run: |
+          python3 production/youtube_release.py \
+            --action "$ACTION" --release-id "$RELEASE_ID" --state-dir "$STATE_DIR" \
+            --video "$VIDEO" --video-sha256 "$VIDEO_SHA256" \
+            --thumbnail "$THUMBNAIL" --thumbnail-sha256 "$THUMBNAIL_SHA256" \
+            --channel "$CHANNEL" --title "$TITLE" --description "$DESCRIPTION" \
+            --visibility "$VISIBILITY"

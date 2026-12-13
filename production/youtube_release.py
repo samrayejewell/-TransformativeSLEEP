@@ -170,9 +170,14 @@ def save_state(path, state):
 
 @contextlib.contextmanager
 def locked_state(directory, release_id):
-    directory = Path(directory)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", release_id):
         raise ReleaseError("Release ID must contain only letters, numbers, underscores or hyphens.")
+    if not directory or not Path(directory).is_absolute():
+        raise ReleaseError("State directory must be an absolute persistent path outside the checkout.")
+    directory = Path(directory).resolve()
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if workspace and directory.is_relative_to(Path(workspace).resolve()):
+        raise ReleaseError("State directory must be outside the checkout.")
     st = directory.stat()
     if not directory.is_dir() or st.st_uid != os.getuid() or st.st_mode & 0o077:
         raise ReleaseError("State directory must be owned by the runner and inaccessible to other users.")
@@ -253,6 +258,12 @@ def run(args):
                 save_state(path, state)
             if args.action == "release" and not state.get("staged"):
                 raise ReleaseError("A successful private staging run is required before release.")
+            if args.action == "release":
+                if "release_visibility" in state and state["release_visibility"] != args.visibility:
+                    raise ReleaseError("Release ID is already bound to another visibility.")
+                if "release_visibility" not in state:
+                    state["release_visibility"] = args.visibility
+                    save_state(path, state)
             if "video_id" not in state:
                 upload(video, token, state, path, args.title, args.description)
             video_id = state["video_id"]

@@ -98,6 +98,18 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "Missing OAuth"):
                 release.authenticate()
 
+    def test_missing_management_permissions(self):
+        self.auth.stop()
+        with mock.patch.dict(os.environ, {
+                "YOUTUBE_CLIENT_ID": "id", "YOUTUBE_CLIENT_SECRET": "secret",
+                "YOUTUBE_REFRESH_TOKEN": "refresh"}, clear=True):
+            with mock.patch.object(release, "request", side_effect=[
+                    (200, {}, b'{"access_token":"token"}'),
+                    (200, {}, b'{"scope":"https://www.googleapis.com/auth/youtube.upload"}')]):
+                with self.assertRaisesRegex(release.ReleaseError, "permissions"):
+                    release.run(self.args)
+        self.assertEqual(self.sessions, 0)
+
     def test_wrong_channel_stops_before_upload(self):
         self.channel.stop()
         with mock.patch.object(release, "json_request", return_value=(200, {}, {"items": [{"id": "wrong"}]})):
@@ -151,6 +163,23 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, "different inputs"):
             release.run(self.args)
         self.assertEqual(self.sessions, 1)
+
+    def test_release_visibility_cannot_change_on_retry(self):
+        release.run(self.args)
+        self.args.action = "release"
+        release.run(self.args)
+        self.args.visibility = "public"
+        with self.assertRaisesRegex(release.ReleaseError, "another visibility"):
+            release.run(self.args)
+        self.assertEqual(self.visibility, "unlisted")
+
+    def test_state_directory_must_be_absolute_and_outside_checkout(self):
+        for directory in ("", ".", self.tmp.name):
+            self.args.state_dir = directory
+            with mock.patch.dict(os.environ, {"GITHUB_WORKSPACE": self.tmp.name}):
+                with self.assertRaisesRegex(release.ReleaseError, "State directory"):
+                    release.run(self.args)
+        self.assertEqual(self.sessions, 0)
 
     def test_rejects_bad_hash_and_long_video(self):
         self.args.video_sha256 = "0" * 64

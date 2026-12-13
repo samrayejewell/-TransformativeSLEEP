@@ -26,7 +26,7 @@ assets to test this workflow.
    `YOUTUBE_REFRESH_TOKEN`. Never paste credentials into inputs, logs, or
    repository files. Protect who can dispatch workflows and approve deployments.
 3. Provision a trusted, isolated, persistent Linux self-hosted runner labeled
-   `youtube-release`, with Python 3 and `ffprobe` installed. Never run untrusted
+   `youtube-release`, with Python 3.9+ and `ffprobe` installed. Never run untrusted
    PR code or share this runner with untrusted users. Store media on its private
    filesystem, outside the checkout, and prevent modification during a run.
    Create a durable runner-owned directory with mode `0700` outside the checkout
@@ -54,9 +54,10 @@ is not a substitute for trusting the checked-out code and runner.
    a successful stage. Review the private video in YouTube Studio.
 3. Only after approval, dispatch `release` with the same inputs and ID and
    explicitly select `unlisted` or `public`. A completed private staging run is
-   required. The tool rechecks processing and channel, changes visibility, then
-   reads back and reports the verified video ID and status. A green run alone
-   should not replace this verification.
+   required. The first release attempt binds that visibility to the ID, even
+   if the attempt is interrupted. The tool rechecks processing and channel,
+   changes visibility, then reads back and reports the verified video ID and
+   status. A green run alone should not replace this verification.
 
 Retry interruptions, pending processing or recoverable errors with **the same
 release ID and inputs**, runner and state directory. The uploader queries the

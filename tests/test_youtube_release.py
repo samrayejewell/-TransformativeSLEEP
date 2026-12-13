@@ -1,5 +1,7 @@
 import argparse
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -29,7 +31,7 @@ class ReleaseTests(unittest.TestCase):
             video=str(self.video), thumbnail=str(self.thumbnail),
             video_sha256=digest(self.video), thumbnail_sha256=digest(self.thumbnail),
             channel="approved", release_id="release-1", state_dir=str(root),
-            title="title", description="description", action="stage",
+            title="title", description="description", made_for_kids="no", action="stage",
             visibility="unlisted", poll_attempts=1, poll_interval=0)
         self.probe = mock.patch.object(release, "probe", side_effect=self.fake_probe)
         self.probe.start()
@@ -48,6 +50,11 @@ class ReleaseTests(unittest.TestCase):
         self.interrupt = False
         self.offset = 0
         self.complete = False
+        self.insert_body = None
+        self.update_body = None
+        self.status_fields = {"license": "creativeCommon", "embeddable": False,
+                              "publicStatsViewable": False, "containsSyntheticMedia": True}
+        self.session_requests = []
         self.json_patch = mock.patch.object(release, "json_request", side_effect=self.fake_json)
         self.json_patch.start()
         self.addCleanup(self.json_patch.stop)
@@ -64,13 +71,16 @@ class ReleaseTests(unittest.TestCase):
     def fake_json(self, url, token=None, method="GET", body=None, headers=None, allowed=()):
         if "/upload/youtube/v3/videos?" in url:
             self.sessions += 1
+            self.insert_body = body
             return 200, {"Location": "https://www.googleapis.com/upload/youtube/session?secret=hidden"}, {}
         if method == "PUT":
+            self.update_body = body
             self.visibility = body["status"]["privacyStatus"]
             return 200, {}, {}
         return 200, {}, {"items": [{
             "id": "video-id", "snippet": {"channelId": "approved"},
-            "status": {"privacyStatus": self.visibility, "uploadStatus": "processed"},
+            "status": {"privacyStatus": self.visibility, "uploadStatus": "processed",
+                       **self.status_fields},
             "processingDetails": {"processingStatus": self.processing},
         }]}
 
@@ -80,6 +90,9 @@ class ReleaseTests(unittest.TestCase):
             if self.fail_thumbnail:
                 raise release.ReleaseError("Thumbnail failed.")
             return 200, {}, b"{}"
+        if not headers or headers.get("Authorization") != "Bearer " + "token":
+            raise release.ReleaseError("Missing or invalid upload authorization.")
+        self.session_requests.append((method, dict(headers), data))
         if data == b"":
             if self.complete:
                 return 200, {}, b'{"id":"video-id"}'
@@ -125,6 +138,60 @@ class ReleaseTests(unittest.TestCase):
         release.run(self.args)
         self.assertEqual(self.sessions, 1)
         self.assertEqual(self.thumbnail_calls, 1)
+        self.assertEqual([r[2] == b"" for r in self.session_requests], [True, False, True, False])
+        self.assertEqual(self.session_requests[0][1]["Content-Range"], "bytes */10")
+        self.assertEqual(self.session_requests[-1][1]["Content-Range"], "bytes 4-9/10")
+
+    def test_fake_transport_rejects_unauthorized_session_requests(self):
+        for data in (b"", b"chunk"):
+            with self.assertRaisesRegex(release.ReleaseError, "authorization"):
+                self.fake_request("https://www.googleapis.com/upload/youtube/session", "PUT", {}, data)
+
+    def test_audience_is_required_by_cli(self):
+        args = ["youtube_release.py", "--video", "v", "--thumbnail", "t",
+                "--video-sha256", "0" * 64, "--thumbnail-sha256", "0" * 64,
+                "--channel", "c", "--release-id", "r", "--state-dir", "/tmp", "--title", "t"]
+        with mock.patch.object(release.sys, "argv", args), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                release.main()
+        self.assertEqual(error.exception.code, 2)
+
+    def test_audience_declaration_and_metadata_survive_release(self):
+        for value in ("yes", "no"):
+            with self.subTest(value=value):
+                self.args.release_id = "audience-" + value
+                self.args.made_for_kids = value
+                self.args.action = "stage"
+                self.visibility = "private"
+                self.complete = False
+                self.offset = 0
+                release.run(self.args)
+                self.assertEqual(self.insert_body["status"],
+                                 {"privacyStatus": "private", "selfDeclaredMadeForKids": value == "yes"})
+                self.args.action = "release"
+                release.run(self.args)
+                self.assertEqual(self.update_body["status"], {
+                    **self.status_fields, "privacyStatus": "unlisted",
+                    "selfDeclaredMadeForKids": value == "yes"})
+
+    def test_changed_audience_cannot_resume_release(self):
+        self.interrupt = True
+        with self.assertRaisesRegex(release.ReleaseError, "Interrupted"):
+            release.run(self.args)
+        self.args.made_for_kids = "yes"
+        with self.assertRaisesRegex(release.ReleaseError, "different inputs"):
+            release.run(self.args)
+        self.assertEqual(self.sessions, 1)
+        self.assertEqual(len(self.session_requests), 2)
+
+    def test_untrusted_session_url_and_redirects_are_rejected(self):
+        for url in ("http://www.googleapis.com/upload/youtube/session",
+                    "https://www.googleapis.com.evil.example/upload/youtube/session",
+                    "https://attacker@www.googleapis.com/upload/youtube/session",
+                    "https://www.googleapis.com/other"):
+            with self.subTest(url=url), self.assertRaises(release.ReleaseError):
+                release.session_url(url)
+        self.assertIsNone(release.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com"))
 
     def test_thumbnail_failure_stops_release_and_can_retry(self):
         self.fail_thumbnail = True

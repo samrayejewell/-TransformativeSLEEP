@@ -195,18 +195,19 @@ def session_url(url):
     return url
 
 
-def upload(video, token, state, path, title, description):
+def upload(video, token, state, path, title, description, made_for_kids):
     size = os.fstat(video.fileno()).st_size
     if "session" not in state:
         _, headers, _ = json_request(
             endpoint(UPLOAD, "videos", uploadType="resumable", part="snippet,status"), token,
             "POST", {"snippet": {"title": title, "description": description},
-                     "status": {"privacyStatus": "private"}},
+                     "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": made_for_kids}},
             {"X-Upload-Content-Length": str(size), "X-Upload-Content-Type": "video/mp4"})
         state["session"] = session_url(headers.get("Location", ""))
         save_state(path, state)
     url = session_url(state["session"])
-    status, headers, data = request(url, "PUT", {"Content-Length": "0", "Content-Range": "bytes */%d" % size}, b"", (308,))
+    status, headers, data = request(url, "PUT", {"Authorization": "Bearer " + token,
+                                                 "Content-Length": "0", "Content-Range": "bytes */%d" % size}, b"", (308,))
     while status == 308:
         range_header = headers.get("Range")
         if range_header and not re.fullmatch(r"bytes=0-\d+", range_header):
@@ -219,6 +220,7 @@ def upload(video, token, state, path, title, description):
         if not chunk:
             raise ReleaseError("Input changed during upload.")
         status, headers, data = request(url, "PUT", {
+            "Authorization": "Bearer " + token,
             "Content-Length": str(len(chunk)), "Content-Type": "video/mp4",
             "Content-Range": "bytes %d-%d/%d" % (offset, offset + len(chunk) - 1, size),
         }, chunk, (308,))
@@ -243,7 +245,8 @@ def run(args):
         duration, mime = validate_assets(video, thumbnail, args.video_sha256, args.thumbnail_sha256)
         channel_check(token, args.channel, duration)
         binding = {"video_sha256": args.video_sha256.lower(), "thumbnail_sha256": args.thumbnail_sha256.lower(),
-                   "channel": args.channel, "title": args.title, "description": args.description}
+                   "channel": args.channel, "title": args.title, "description": args.description,
+                   "made_for_kids": args.made_for_kids == "yes"}
         if args.action == "dry-run":
             print("Validated approved inputs and destination; no upload performed.")
             return
@@ -265,7 +268,7 @@ def run(args):
                     state["release_visibility"] = args.visibility
                     save_state(path, state)
             if "video_id" not in state:
-                upload(video, token, state, path, args.title, args.description)
+                upload(video, token, state, path, args.title, args.description, binding["made_for_kids"])
             video_id = state["video_id"]
             info = video_status(token, video_id, args.channel)
             privacy = info.get("status", {}).get("privacyStatus")
@@ -299,6 +302,7 @@ def run(args):
                            "selfDeclaredMadeForKids", "containsSyntheticMedia")
                           if key in info["status"]}
                 status["privacyStatus"] = args.visibility
+                status["selfDeclaredMadeForKids"] = binding["made_for_kids"]
                 json_request(endpoint(API, "videos", part="status"), token, "PUT",
                              {"id": video_id, "status": status})
             verified = video_status(token, video_id, args.channel)
@@ -318,6 +322,8 @@ def main():
     for name in ("video", "thumbnail", "video-sha256", "thumbnail-sha256", "channel", "release-id", "state-dir", "title"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--description", default="")
+    parser.add_argument("--made-for-kids", choices=("yes", "no"), required=True,
+                        help="Explicit audience declaration: is this video made for kids?")
     parser.add_argument("--action", choices=("dry-run", "stage", "release"), default="dry-run")
     parser.add_argument("--visibility", choices=("unlisted", "public"), default="unlisted")
     parser.add_argument("--poll-attempts", type=int, default=30)
